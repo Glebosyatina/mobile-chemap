@@ -3,6 +3,10 @@ package com.example.chemap
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -10,60 +14,108 @@ import com.yandex.mapkit.Animation
 import com.yandex.mapkit.MapKitFactory
 import com.yandex.mapkit.geometry.Point
 import com.yandex.mapkit.location.Location
+import com.yandex.mapkit.location.LocationListener
+import com.yandex.mapkit.location.LocationManager
+import com.yandex.mapkit.location.LocationStatus
+import com.yandex.mapkit.location.Purpose
+import com.yandex.mapkit.location.SubscriptionSettings
+import com.yandex.mapkit.location.UseInBackground
+import com.yandex.mapkit.map.CameraListener
 import com.yandex.mapkit.map.CameraPosition
+import com.yandex.mapkit.map.CameraUpdateReason
+import com.yandex.mapkit.map.Map
 import com.yandex.mapkit.mapview.MapView
 import com.yandex.mapkit.user_location.UserLocationLayer
-import com.yandex.mapkit.location.LocationListener
-import com.yandex.mapkit.location.LocationStatus
 import java.lang.ref.WeakReference
-
 
 class MainActivity : ComponentActivity() {
 
+    private lateinit var userLocationLayer: UserLocationLayer
     private val CHEREPOVETS_POINT = Point(59.1269, 37.9099)
-    private val CHEREPOVETS_ZOOM = 13.0f
 
     private lateinit var mapView: MapView
+
+    private lateinit var locationManager: LocationManager
+    private lateinit var singleLocationListener: LocationListener
+
+    // 1. Храним сильную ссылку на слушатель камеры, чтобы GC его не удалил
+    private lateinit var cameraListener: CameraListener
+    // 2. Храним WeakReference для передачи в MapKit
+    private lateinit var cameraListenerRef: WeakReference<CameraListener>
+
+    // Переменные для логики возврата камеры
+    private var latestLocation: Location? = null
+    private var isUserInteracting = false
+    private val idleHandler = Handler(Looper.getMainLooper())
+
+    private val returnToUserRunnable = Runnable {
+        Log.d("MapKitDebug", "⏱️ Прошло 10 секунд бездействия. Снимаем блокировку и возвращаем камеру.")
+        isUserInteracting = false
+
+        latestLocation?.let { location ->
+            moveCameraToPoint(location.position)
+        }
+    }
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        // Проверяем, предоставлены ли разрешения на локацию
         val fineLocationGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
         val coarseLocationGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
 
         if (fineLocationGranted || coarseLocationGranted) {
-            // Разрешения получены, можно включать слой локации
             enableUserLocationLayer()
         } else {
-            // Пользователь отказал. Можно показать объяснение или оставить карту без локации.
+            Log.w("MapKitDebug", "❌ Разрешения на геолокацию не предоставлены")
+            Toast.makeText(this, "Нет доступа к геолокации", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private lateinit var userLocationLayer: UserLocationLayer
-
     override fun onCreate(savedInstanceState: Bundle?) {
-
         super.onCreate(savedInstanceState)
-        MapKitFactory.setApiKey(BuildConfig.MAPKIT_API_KEY)
 
-        MapKitFactory.initialize(this);
-        setContentView(R.layout.main_activity);
-        mapView = findViewById(R.id.mapview)
+        try {
+            MapKitFactory.setApiKey(BuildConfig.MAPKIT_API_KEY)
+            MapKitFactory.initialize(this)
 
-        //проверяем доступы для отображения текущего местоположения
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-            != PackageManager.PERMISSION_GRANTED) {
-            requestPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
+            setContentView(R.layout.main_activity)
+            mapView = findViewById(R.id.mapview)
+
+            // 3. Инициализируем слушатель и создаем для него WeakReference
+            cameraListener = object : CameraListener {
+                override fun onCameraPositionChanged(
+                    map: Map,
+                    cameraPosition: CameraPosition,
+                    cameraUpdateReason: CameraUpdateReason,
+                    finished: Boolean
+                ) {
+                    if (cameraUpdateReason == CameraUpdateReason.GESTURES) {
+                        Log.d("MapKitDebug", "👆 Жест пользователя. Блокируем авто-возврат на 10 сек.")
+                        isUserInteracting = true
+                        resetIdleTimer()
+                    }
+                }
+            }
+            cameraListenerRef = WeakReference(cameraListener)
+
+            // 4. Передаем именно WeakReference в метод addCameraListener
+            mapView.mapWindow.map.addCameraListener(cameraListenerRef)
+
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+                requestPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
                 )
-            )
-        } else {
-            enableUserLocationLayer()
+            } else {
+                enableUserLocationLayer()
+            }
+        } catch (e: Exception) {
+            Log.e("MapKitDebug", "КРИТИЧЕСКАЯ ОШИБКА при инициализации: ${e.message}", e)
+            Toast.makeText(this, "Ошибка инициализации карты: ${e.message}", Toast.LENGTH_LONG).show()
         }
-
     }
 
     override fun onStart() {
@@ -73,63 +125,72 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // 5. Обязательно удаляем слушатель при остановке, передавая тот же WeakReference
+        mapView.mapWindow.map.removeCameraListener(cameraListenerRef)
         mapView.onStop()
         MapKitFactory.getInstance().onStop()
+        idleHandler.removeCallbacks(returnToUserRunnable)
         super.onStop()
     }
 
-
     private fun enableUserLocationLayer() {
-        // Создаём слой, привязанный к окну карты
         userLocationLayer = MapKitFactory.getInstance()
             .createUserLocationLayer(mapView.mapWindow)
 
-        // Включаем видимость метки пользователя
         userLocationLayer.setVisible(true)
+        userLocationLayer.isHeadingModeActive = false
+        userLocationLayer.isAutoZoomEnabled = false
 
-        zoomToUserLocation()
-
-        // Опционально: включаем режим направления (стрелка поворачивается по курсу)
-        userLocationLayer.isHeadingModeActive = true
-
-        // Опционально: автоматический зум на местоположение при первом отображении
-        //userLocationLayer.setAutoZoomEnabled(true)
+        locationManager = MapKitFactory.getInstance().createLocationManager()
+        moveCameraToCurrentLocation()
     }
 
-    private fun zoomToUserLocation() {
-        // Убедимся, что слой создан
-        if (!::userLocationLayer.isInitialized) return
-
-        val locationListener = object : LocationListener {
+    private fun moveCameraToCurrentLocation() {
+        val listener = object : LocationListener {
             override fun onLocationUpdated(location: Location) {
-                // Обработка полученной локации
-                val cameraPosition = userLocationLayer.cameraPosition()
-                if (cameraPosition != null) {
-                    // Принудительно перемещаем карту. Зум можно скорректировать.
-                    mapView.map.move(
-                        cameraPosition,
-                        Animation(Animation.Type.SMOOTH, 1f),
-                        null
-                    )
+                val userPoint = location.position
+
+                if (userPoint.latitude == 0.0 && userPoint.longitude == 0.0) {
+                    return
+                }
+
+                latestLocation = location
+                Log.d("MapKitDebug", "✅ Обновлены координаты: ${userPoint.latitude}, ${userPoint.longitude}")
+
+                if (!isUserInteracting) {
+                    Log.d("MapKitDebug", "🚀 Перемещаем камеру на пользователя.")
+                    moveCameraToPoint(userPoint)
                 }
             }
 
-            override fun onLocationStatusUpdated(locationStatus: LocationStatus) {
-                // Проверяем, доступна ли геолокация
-                if (locationStatus == LocationStatus.NOT_AVAILABLE) {
-                    // Геолокация недоступна — центрируем карту на Череповце
-                    mapView.map.move(
-                        CameraPosition(CHEREPOVETS_POINT, CHEREPOVETS_ZOOM, 0.0f, 0.0f),
-                        Animation(Animation.Type.SMOOTH, 1f),
-                        null
-                    )
-                }
+            override fun onLocationStatusUpdated(status: LocationStatus) {
+                Log.d("MapKitDebug", "📡 Статус локации: $status")
             }
         }
 
-        MapKitFactory.getInstance().createLocationManager().requestSingleUpdate(
-            WeakReference(locationListener)
+        singleLocationListener = listener
+
+        val settings = SubscriptionSettings(
+            UseInBackground.DISALLOW,
+            Purpose.STATIC_DISPLAY_LOCATION
+        )
+
+        locationManager.subscribeForLocationUpdates(
+            settings,
+            WeakReference(listener)
         )
     }
 
+    private fun moveCameraToPoint(point: Point) {
+        mapView.map.move(
+            CameraPosition(point, 16.0f, 0.0f, 0.0f),
+            Animation(Animation.Type.SMOOTH, 1.0f),
+            null
+        )
+    }
+
+    private fun resetIdleTimer() {
+        idleHandler.removeCallbacks(returnToUserRunnable)
+        idleHandler.postDelayed(returnToUserRunnable, 10_000) // 10 секунд
+    }
 }
