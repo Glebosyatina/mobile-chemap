@@ -1,6 +1,22 @@
 <resources>
     <string name="app_name">cheMap</string>
+
+    <!-- Вкладки -->
+    <string name="tab_search">Поиск</string>
+    <string name="tab_route">Маршрут</string>
+
+    <!-- Поиск -->
     <string name="search_hint">Поиск мест на карте</string>
     <string name="search_error">Ошибка поиска: %1$s</string>
     <string name="search_no_results">Ничего не найдено</string>
+
+    <!-- Маршрут -->
+    <string name="route_from_hint">Откуда (адрес или долгий тап по карте)</string>
+    <string name="route_to_hint">Куда (адрес или долгий тап по карте)</string>
+    <string name="route_build">Построить маршрут</string>
+    <string name="route_clear">Очистить</string>
+    <string name="route_error">Ошибка маршрута: %1$s</string>
+    <string name="route_no_destination">Укажите пункт назначения</string>
+    <string name="route_not_found">Место не найдено: %1$s</string>
+    <string name="route_no_location">Не удалось определить текущую позицию</string>
 </resources>

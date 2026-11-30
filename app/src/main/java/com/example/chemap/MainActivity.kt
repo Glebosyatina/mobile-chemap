@@ -8,8 +8,10 @@ import android.os.Looper
 import android.util.Log
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.TabHost
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,8 +20,18 @@ import androidx.core.widget.doAfterTextChanged
 import com.yandex.mapkit.Animation
 import com.yandex.mapkit.GeoObject
 import com.yandex.mapkit.MapKitFactory
+import com.yandex.mapkit.RequestPoint
+import com.yandex.mapkit.RequestPointType
 import com.yandex.mapkit.ScreenPoint
 import com.yandex.mapkit.ScreenRect
+import com.yandex.mapkit.directions.DirectionsFactory
+import com.yandex.mapkit.directions.driving.DrivingOptions
+import com.yandex.mapkit.directions.driving.DrivingRoute
+import com.yandex.mapkit.directions.driving.DrivingRouter
+import com.yandex.mapkit.directions.driving.DrivingRouterType
+import com.yandex.mapkit.directions.driving.DrivingSession
+import com.yandex.mapkit.directions.driving.VehicleOptions
+import com.yandex.mapkit.geometry.BoundingBox
 import com.yandex.mapkit.geometry.Geometry
 import com.yandex.mapkit.geometry.Point
 import com.yandex.mapkit.location.Location
@@ -32,7 +44,10 @@ import com.yandex.mapkit.location.UseInBackground
 import com.yandex.mapkit.map.CameraListener
 import com.yandex.mapkit.map.CameraPosition
 import com.yandex.mapkit.map.CameraUpdateReason
+import com.yandex.mapkit.map.IconStyle
+import com.yandex.mapkit.map.InputListener
 import com.yandex.mapkit.map.Map
+import com.yandex.mapkit.map.MapObjectCollection
 import com.yandex.mapkit.map.MapObjectTapListener
 import com.yandex.mapkit.map.VisibleRegionUtils
 import com.yandex.mapkit.mapview.MapView
@@ -44,6 +59,7 @@ import com.yandex.mapkit.search.SearchOptions
 import com.yandex.mapkit.search.Session
 import com.yandex.mapkit.user_location.UserLocationLayer
 import com.yandex.runtime.Error
+import com.yandex.runtime.image.ImageProvider
 import java.lang.ref.WeakReference
 
 class MainActivity : ComponentActivity() {
@@ -87,24 +103,86 @@ class MainActivity : ComponentActivity() {
             isSearchActive = false
             Toast.makeText(
                 this@MainActivity,
-                getString(R.string.search_error, error),
+                getString(R.string.search_error, error.toString()),
                 Toast.LENGTH_SHORT
             ).show()
         }
     }
 
+    // ─── Маршрут (вкладка «Маршрут») ───────────────────────────────────────
+    private lateinit var tabHost: TabHost
+    private lateinit var routeFromInput: EditText
+    private lateinit var routeToInput: EditText
+    private lateinit var drivingRouter: DrivingRouter
+
+    // Сессии держим сильными ссылками до получения результата
+    private var drivingSession: DrivingSession? = null
+    private val geocodeSessions = mutableListOf<Session>()
+
+    // Выбранные точки: null — ещё не выбраны/не геокодированы
+    private var routeFromPoint: Point? = null
+    private var routeToPoint: Point? = null
+
+    // Отдельная коллекция для маршрута, чтобы не смешивать с результатами поиска
+    private lateinit var routeCollection: MapObjectCollection
+
+    // Активная вкладка: "route" включает выбор точки долгим тапом по карте
+    private var isRouteTab = false
+
+    private val drivingRouteListener = object : DrivingSession.DrivingRouteListener {
+        override fun onDrivingRoutes(routes: MutableList<DrivingRoute>) {
+            showRoute(routes.firstOrNull())
+        }
+
+        override fun onDrivingRoutesError(error: Error) {
+            Log.e("MapKitDebug", "❌ Ошибка маршрута: $error")
+            isRouteActive = false
+            Toast.makeText(
+                this@MainActivity,
+                getString(R.string.route_error, error.toString()),
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    // Долгий тап по карте выбирает точку «Откуда»/«Куда» для активной вкладки
+    private val routeInputListener = object : InputListener {
+        override fun onMapTap(map: Map, point: Point) = Unit
+
+        override fun onMapLongTap(map: Map, point: Point) {
+            if (!isRouteTab) return
+            // Точку ставим в то поле, которое в фокусе; если фокуса нет — в пустое
+            val fillFrom = when {
+                routeFromInput.hasFocus() -> true
+                routeToInput.hasFocus() -> false
+                routeFromInput.text.isNullOrBlank() -> true
+                else -> false
+            }
+            if (fillFrom) {
+                routeFromInput.setText(formatPoint(point))
+                routeFromPoint = point
+            } else {
+                routeToInput.setText(formatPoint(point))
+                routeToPoint = point
+            }
+            routeCollection.clear()
+        }
+    }
+    private val routeInputListenerRef = WeakReference(routeInputListener)
+
     // Переменные для логики возврата камеры
     private var latestLocation: Location? = null
     private var isUserInteracting = false
     private var isSearchActive = false
+    private var isRouteActive = false
     private val idleHandler = Handler(Looper.getMainLooper())
 
     private val returnToUserRunnable = Runnable {
         Log.d("MapKitDebug", "⏱️ Прошло 10 секунд бездействия. Снимаем блокировку и возвращаем камеру.")
         isUserInteracting = false
 
-        // Пока активен поиск, камеру на пользователя не возвращаем
-        if (isSearchActive) return@Runnable
+        // Пока активен поиск или построен маршрут, камеру на пользователя не возвращаем
+        if (isSearchActive || isRouteActive) return@Runnable
 
         latestLocation?.let { location ->
             moveCameraToPoint(location.position)
@@ -160,6 +238,13 @@ class MainActivity : ComponentActivity() {
                 .createSearchManager(SearchManagerType.COMBINED)
             setupSearch()
 
+            // Инициализация вкладок и автомобильной маршрутизации (full-версия MapKit)
+            drivingRouter = DirectionsFactory.getInstance()
+                .createDrivingRouter(DrivingRouterType.COMBINED)
+            routeCollection = mapView.map.mapObjects.addCollection()
+            mapView.map.addInputListener(routeInputListenerRef)
+            setupTabs()
+
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) {
                 requestPermissionLauncher.launch(
@@ -186,6 +271,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         // 5. Обязательно удаляем слушатель при остановке, передавая тот же WeakReference
         mapView.mapWindow.map.removeCameraListener(cameraListenerRef)
+        mapView.mapWindow.map.removeInputListener(routeInputListenerRef)
+        drivingSession?.cancel()
         mapView.onStop()
         MapKitFactory.getInstance().onStop()
         idleHandler.removeCallbacks(returnToUserRunnable)
@@ -216,7 +303,7 @@ class MainActivity : ComponentActivity() {
                 latestLocation = location
                 Log.d("MapKitDebug", "✅ Обновлены координаты: ${userPoint.latitude}, ${userPoint.longitude}")
 
-                if (!isUserInteracting && !isSearchActive) {
+                if (!isUserInteracting && !isSearchActive && !isRouteActive) {
                     Log.d("MapKitDebug", "🚀 Перемещаем камеру на пользователя.")
                     moveCameraToPoint(userPoint)
                 }
@@ -356,6 +443,244 @@ class MainActivity : ComponentActivity() {
 
     private fun hideKeyboard() {
         val imm = getSystemService(InputMethodManager::class.java)
-        imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+        imm?.hideSoftInputFromWindow(currentFocus?.windowToken ?: window.decorView.windowToken, 0)
     }
+
+    // ─── Вкладки ─────────────────────────────────────────────────────────
+
+    private fun setupTabs() {
+        tabHost = findViewById(R.id.tab_host)
+        routeFromInput = findViewById(R.id.route_from)
+        routeToInput = findViewById(R.id.route_to)
+
+        tabHost.setup()
+
+        tabHost.addTab(tabHost.newTabSpec("search").apply {
+            setIndicator(getString(R.string.tab_search))
+            setContent(R.id.tab_search)
+        })
+        tabHost.addTab(tabHost.newTabSpec("route").apply {
+            setIndicator(getString(R.string.tab_route))
+            setContent(R.id.tab_route)
+        })
+
+        tabHost.setOnTabChangedListener { tag ->
+            isRouteTab = tag == "route"
+            hideKeyboard()
+        }
+
+        findViewById<Button>(R.id.route_build).setOnClickListener { buildRoute() }
+        findViewById<Button>(R.id.route_clear).setOnClickListener { clearRoute() }
+
+        // При ручном редактировании текста сбрасываем привязанную координату
+        routeFromInput.doAfterTextChanged {
+            if (routeFromInput.hasFocus()) {
+                routeFromPoint = null
+                isRouteActive = false
+            }
+        }
+        routeToInput.doAfterTextChanged {
+            if (routeToInput.hasFocus()) {
+                routeToPoint = null
+                isRouteActive = false
+            }
+        }
+
+        // Enter на поле «Куда» — построить маршрут
+        routeToInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                buildRoute()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    // ─── Маршрут ─────────────────────────────────────────────────────────
+
+    private fun buildRoute() {
+        val fromText = routeFromInput.text.toString().trim()
+        val toText = routeToInput.text.toString().trim()
+
+        // «Куда» обязательно должно быть задано (точкой на карте или текстом)
+        if (routeToPoint == null && toText.isEmpty()) {
+            Toast.makeText(this, R.string.route_no_destination, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        // «Откуда»: выбранная точка → текст → текущая позиция пользователя
+        if (routeFromPoint == null && fromText.isEmpty()) {
+            val current = latestLocation?.position
+            if (current == null) {
+                Toast.makeText(this, R.string.route_no_location, Toast.LENGTH_SHORT).show()
+                return
+            }
+            routeFromPoint = current
+        }
+
+        hideKeyboard()
+        idleHandler.removeCallbacks(returnToUserRunnable)
+        routeCollection.clear()
+        geocodeSessions.forEach { it.cancel() }
+        geocodeSessions.clear()
+
+        // Собираем задачи на геокодинг: текстовые поля без выбранной координаты
+        val tasks = buildList {
+            if (routeFromPoint == null && fromText.isNotEmpty()) {
+                add(GeocodeTask(fromText) { routeFromPoint = it })
+            }
+            if (routeToPoint == null) {
+                add(GeocodeTask(toText) { routeToPoint = it })
+            }
+        }
+
+        resolvePointsAndBuildRoute(tasks)
+    }
+
+    private fun resolvePointsAndBuildRoute(tasks: List<GeocodeTask>) {
+        if (tasks.isEmpty()) {
+            requestRoutes()
+            return
+        }
+
+        val pending = tasks.toMutableList()
+        val task = pending.removeAt(0)
+
+        // Геокодируем адрес через searchManager.submit с опцией GEOMETRY_ONLY
+        val geometry = VisibleRegionUtils.toPolygon(mapView.map.visibleRegion)
+        val session = searchManager.submit(
+            task.query,
+            geometry,
+            SearchOptions().apply { resultPageSize = 1 },
+            object : Session.SearchListener {
+                override fun onSearchResponse(response: Response) {
+                    val point = response.collection.children.firstOrNull()
+                        ?.obj?.geometry?.firstOrNull()?.point
+                    if (point == null) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            getString(R.string.route_not_found, task.query),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        isRouteActive = false
+                        return
+                    }
+                    task.onResolved(point)
+                    resolvePointsAndBuildRoute(pending)
+                }
+
+                override fun onSearchError(error: Error) {
+                    Log.e("MapKitDebug", "❌ Ошибка геокодинга «${task.query}»: $error")
+                    isRouteActive = false
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.route_error, error.toString()),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
+        geocodeSessions.add(session)
+    }
+
+    private fun requestRoutes() {
+        val from = routeFromPoint ?: return
+        val to = routeToPoint ?: return
+
+        val requestPoints = listOf(
+            RequestPoint(from, RequestPointType.WAYPOINT, null, null, null),
+            RequestPoint(to, RequestPointType.WAYPOINT, null, null, null)
+        )
+
+        isRouteActive = true
+        drivingSession?.cancel()
+        drivingSession = drivingRouter.requestRoutes(
+            requestPoints,
+            DrivingOptions(),
+            VehicleOptions(),
+            drivingRouteListener
+        )
+    }
+
+    private fun showRoute(route: DrivingRoute?) {
+        routeCollection.clear()
+        if (route == null) {
+            isRouteActive = false
+            return
+        }
+
+        routeFromPoint?.let { point ->
+            routeCollection.addPlacemark().apply {
+                geometry = point
+                setIcon(
+                    ImageProvider.fromResource(this@MainActivity, R.drawable.ic_route_start),
+                    IconStyle().apply { scale = 0.8f }
+                )
+            }
+        }
+        routeToPoint?.let { point ->
+            routeCollection.addPlacemark().apply {
+                geometry = point
+                setIcon(
+                    ImageProvider.fromResource(this@MainActivity, R.drawable.ic_route_end),
+                    IconStyle().apply { scale = 0.8f }
+                )
+            }
+        }
+
+        // Рисуем маршрут
+        routeCollection.addPolyline(route.geometry).apply {
+            zIndex = 10f
+            setStrokeColor(ContextCompat.getColor(this@MainActivity, R.color.purple_500))
+            style = style.apply {
+                strokeWidth = 5f
+                outlineColor = ContextCompat.getColor(this@MainActivity, R.color.black)
+                outlineWidth = 3f
+            }
+        }
+
+        // Вписываем камеру в рамку из точек отправления и назначения
+        val points = listOfNotNull(routeFromPoint, routeToPoint)
+        if (points.isEmpty()) {
+            isRouteActive = false
+            return
+        }
+
+        val targetPosition = if (points.size == 1) {
+            CameraPosition(points.first(), 14f, 0f, 0f)
+        } else {
+            val southWest = Point(
+                points.minOf { it.latitude },
+                points.minOf { it.longitude }
+            )
+            val northEast = Point(
+                points.maxOf { it.latitude },
+                points.maxOf { it.longitude }
+            )
+            mapView.map.cameraPosition(Geometry.fromBoundingBox(BoundingBox(southWest, northEast)))
+        }
+
+        mapView.map.move(targetPosition, Animation(Animation.Type.SMOOTH, 0.5f), null)
+    }
+
+    private fun clearRoute() {
+        routeFromInput.setText("")
+        routeToInput.setText("")
+        routeFromPoint = null
+        routeToPoint = null
+        drivingSession?.cancel()
+        drivingSession = null
+        isRouteActive = false
+        routeCollection.clear()
+    }
+
+    private fun formatPoint(point: Point): String =
+        "%.6f, %.6f".format(point.latitude, point.longitude)
+
+    // Геокодирование одного адреса: запрос + колбэк с координатой
+    private data class GeocodeTask(
+        val query: String,
+        val onResolved: (Point) -> Unit
+    )
 }
