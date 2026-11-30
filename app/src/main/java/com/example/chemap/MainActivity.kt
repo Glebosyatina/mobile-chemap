@@ -83,11 +83,11 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onSearchError(error: Error) {
-            Log.e("MapKitDebug", "❌ Ошибка поиска: ${error.description}")
+            Log.e("MapKitDebug", "❌ Ошибка поиска: ${error}")
             isSearchActive = false
             Toast.makeText(
                 this@MainActivity,
-                getString(R.string.search_error, error.description),
+                getString(R.string.search_error, error),
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -282,7 +282,7 @@ class MainActivity : ComponentActivity() {
         // Область фокусировки камеры — учитываем строку поиска
         mapView.mapWindow.focusRect = ScreenRect(
             ScreenPoint(0f, 72f * resources.displayMetrics.density),
-            ScreenPoint(mapView.mapWindow.width(), mapView.mapWindow.height())
+            ScreenPoint(mapView.mapWindow.width().toFloat(), mapView.mapWindow.height().toFloat())
         )
     }
 
