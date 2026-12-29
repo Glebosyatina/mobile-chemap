@@ -8,6 +8,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Gravity
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -518,36 +520,48 @@ class MainActivity : ComponentActivity() {
 
         tabHost.setup()
 
+        // Кастомные индикаторы вкладок: одна строка, уменьшенный шрифт,
+        // равное распределение по ширине — иначе системный стиль переносит
+        // длинные надписи («Маршрут», «Места отдыха», «Профиль») на две строки
+        fun tabIndicator(label: String): View {
+            val textView = TextView(this).apply {
+                text = label
+                textSize = 11f
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                setPadding(4, 16, 4, 16)
+            }
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                addView(
+                    textView,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            }
+            return container
+        }
+
         tabHost.addTab(tabHost.newTabSpec("search").apply {
-            setIndicator(getString(R.string.tab_search))
+            setIndicator(tabIndicator(getString(R.string.tab_search)))
             setContent(R.id.tab_search)
         })
         tabHost.addTab(tabHost.newTabSpec("route").apply {
-            setIndicator(getString(R.string.tab_route))
+            setIndicator(tabIndicator(getString(R.string.tab_route)))
             setContent(R.id.tab_route)
         })
         tabHost.addTab(tabHost.newTabSpec("rest").apply {
-            setIndicator(getString(R.string.tab_rest))
+            setIndicator(tabIndicator(getString(R.string.tab_rest)))
             setContent(R.id.tab_rest)
         })
         tabHost.addTab(tabHost.newTabSpec("profile").apply {
-            setIndicator(getString(R.string.tab_profile))
+            setIndicator(tabIndicator(getString(R.string.tab_profile)))
             setContent(R.id.tab_profile)
         })
-
-        // Четыре вкладки не помещаются по ширине, и системный стиль переносит
-        // текст («Маршрут», «Профиль»). Уменьшаем шрифт индикаторов и запрещаем
-        // перенос строк, чтобы всё умещалось в одну строку
-        val tabWidget = tabHost.tabWidget
-        for (i in 0 until tabWidget.childCount) {
-            val tab = tabWidget.getChildAt(i)
-            if (tab is TextView) {
-                tab.textSize = 11f
-                tab.setSingleLine(true)
-                tab.ellipsize = android.text.TextUtils.TruncateAt.END
-                tab.gravity = android.view.Gravity.CENTER
-            }
-        }
 
         tabHost.setOnTabChangedListener {
             hideKeyboard()
@@ -819,19 +833,29 @@ class MainActivity : ComponentActivity() {
     }
 
     // Получает адрес по координатам (обратный поиск MapKit) и отдаёт его в колбэк.
-    // Если адрес не найден, возвращает координаты как запасной вариант
+    // Выбирает самый конкретный объект (дом/здание), а не топоним уровня города,
+    // и берёт его descriptionText (полный адрес). Если адрес не найден — координаты
     private fun reverseGeocode(point: Point, onResult: (String) -> Unit) {
         searchManager.submit(
             point,
             18,
-            SearchOptions().apply { searchTypes = SearchType.GEO.value },
+            SearchOptions().apply {
+                searchTypes = SearchType.GEO.value
+                resultPageSize = 10
+            },
             object : Session.SearchListener {
                 override fun onSearchResponse(response: Response) {
-                    val geoObject = response.collection.children.firstOrNull()?.obj
-                    val address = geoObject?.descriptionText ?: geoObject?.name
+                    // Сначала самый конкретный объект из списка (дом/здание,
+                    // наименьший bbox) — metadata.toponym часто даёт город
+                    val preciseObject = selectMostPreciseObject(response)
+
+                    val address = preciseObject?.descriptionText
+                        ?: preciseObject?.name
+                        ?: response.metadata.toponym?.descriptionText
                     if (address.isNullOrBlank()) {
                         onResult(formatPoint(point))
                     } else {
+                        Log.d("MapKitDebug", "📍 Обратный геокодинг → $address")
                         onResult(address)
                     }
                 }
@@ -842,6 +866,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
         )
+    }
+
+    // Выбор самого конкретного объекта из результатов обратного поиска:
+    // приоритет объектам с наименьшим bounding box (дом конкретнее города)
+    private fun selectMostPreciseObject(response: Response): GeoObject? {
+        val objects = response.collection.children.mapNotNull { it.obj }
+        if (objects.isEmpty()) return null
+
+        fun precisionScore(obj: GeoObject): Double {
+            val bbox = obj.boundingBox ?: return Double.MAX_VALUE
+            val latSpan = bbox.northEast.latitude - bbox.southWest.latitude
+            val lonSpan = bbox.northEast.longitude - bbox.southWest.longitude
+            return latSpan + lonSpan
+        }
+
+        return objects.minByOrNull { precisionScore(it) }
     }
 
     // ─── Профиль ─────────────────────────────────────────────────────────
