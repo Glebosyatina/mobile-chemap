@@ -147,6 +147,11 @@ class MainActivity : ComponentActivity() {
     private var routeFromPoint: Point? = null
     private var routeToPoint: Point? = null
 
+    // Точка, выбранная долгим нажатием на карте. Используется при добавлении
+    // места/корпуса/дома, чтобы метка ставилась точно в точку касания,
+    // а не в центр района, который вернёт геокодинг текстового адреса
+    private var longTapPoint: Point? = null
+
     // Отдельная коллекция для маршрута, чтобы не смешивать с результатами поиска
     private lateinit var routeCollection: MapObjectCollection
     // Отдельная коллекция для результатов поиска: очистка корневой mapObjects
@@ -174,6 +179,11 @@ class MainActivity : ComponentActivity() {
         override fun onMapTap(map: Map, point: Point) = Unit
 
         override fun onMapLongTap(map: Map, point: Point) {
+            // Сохраняем точную точку касания: при добавлении места/корпуса/дома
+            // она будет использована вместо геокодинга текстового адреса,
+            // чтобы метка ставилась ровно в точку нажатия, а не в район
+            longTapPoint = point
+
             // Цель — поле адреса, которое сейчас в фокусе; если фокуса нет,
             // заполняем первое пустое поле маршрута
             val applyAddress: (String) -> Unit = when {
@@ -926,13 +936,21 @@ class MainActivity : ComponentActivity() {
 
         scope.launch {
             val existing = database.userProfileDao().getProfile()
+            val addressChanged = existing?.homeAddress != homeAddress
+            // Если адрес изменился и точка выбрана долгим нажатием —
+            // сохраняем её координаты сразу, минуя геокодинг адреса
+            val savedPoint = if (addressChanged) longTapPoint else null
+            if (savedPoint != null) longTapPoint = null
+
             val profile = UserProfile(
                 id = 1,
                 fullName = fullName,
                 university = university,
                 homeAddress = homeAddress,
-                homeLatitude = if (existing?.homeAddress == homeAddress) existing.homeLatitude else null,
-                homeLongitude = if (existing?.homeAddress == homeAddress) existing.homeLongitude else null
+                homeLatitude = savedPoint?.latitude
+                    ?: if (!addressChanged) existing.homeLatitude else null,
+                homeLongitude = savedPoint?.longitude
+                    ?: if (!addressChanged) existing.homeLongitude else null
             )
             database.userProfileDao().insertOrUpdateProfile(profile)
             Toast.makeText(this@MainActivity, R.string.profile_saved, Toast.LENGTH_SHORT).show()
@@ -993,6 +1011,32 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        // Если точка выбрана долгим нажатием — используем её точно,
+        // иначе геокодируем введённый адрес
+        val savedPoint = longTapPoint
+        if (savedPoint != null) {
+            longTapPoint = null
+            scope.launch {
+                database.universityBuildingDao().insert(
+                    UniversityBuilding(
+                        name = name,
+                        address = address,
+                        latitude = savedPoint.latitude,
+                        longitude = savedPoint.longitude
+                    )
+                )
+                withContext(Dispatchers.Main) {
+                    buildingNameInput.setText("")
+                    buildingAddressInput.setText("")
+                    Toast.makeText(this@MainActivity, R.string.profile_building_added, Toast.LENGTH_SHORT).show()
+                    loadBuildings()
+                    loadMapMarkers()
+                    moveCameraToPoint(savedPoint)
+                }
+            }
+            return
+        }
+
         geocodeAddressPrecise(address) { point ->
             if (point == null) {
                 Toast.makeText(
@@ -1047,6 +1091,26 @@ class MainActivity : ComponentActivity() {
     private fun geocodeAddressAndAddRestPlace(name: String, address: String) {
         if (address.isEmpty()) {
             Toast.makeText(this, R.string.rest_place_address_hint, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        // Если точка выбрана долгим нажатием — используем её точно,
+        // иначе геокодируем введённый адрес
+        val savedPoint = longTapPoint
+        if (savedPoint != null) {
+            longTapPoint = null
+            scope.launch {
+                database.restPlaceDao().insert(
+                    RestPlace(name = name, address = address, latitude = savedPoint.latitude, longitude = savedPoint.longitude)
+                )
+                withContext(Dispatchers.Main) {
+                    restNameInput.setText("")
+                    restAddressInput.setText("")
+                    Toast.makeText(this@MainActivity, R.string.rest_place_added, Toast.LENGTH_SHORT).show()
+                    loadMapMarkers()
+                    moveCameraToPoint(savedPoint)
+                }
+            }
             return
         }
 
