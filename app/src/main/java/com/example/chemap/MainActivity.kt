@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var restNameInput: EditText
     private lateinit var restAddressInput: EditText
     private lateinit var database: AppDatabase
-    private var restCollection: MapObjectCollection? = null
+    private lateinit var restCollection: MapObjectCollection
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     // ─── Профиль (вкладка «Профиль») ────────────────────────────────────────
@@ -330,8 +330,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // После возвращения из профиля обновляем маркеры (мог измениться адрес дома)
-        if (::database.isInitialized) {
+        // После возвращения из профиля обновляем маркеры (мог измениться адрес дома).
+        // Коллекция должна быть уже создана в onCreate
+        if (::database.isInitialized && ::restCollection.isInitialized) {
             loadMapMarkers()
         }
     }
@@ -932,6 +933,8 @@ class MainActivity : ComponentActivity() {
                             Toast.makeText(this@MainActivity, R.string.profile_building_added, Toast.LENGTH_SHORT).show()
                             loadBuildings()
                             loadMapMarkers()
+                            // Показываем новую метку: подводим камеру к ней
+                            moveCameraToPoint(point)
                         }
                     }
                 }
@@ -1000,6 +1003,8 @@ class MainActivity : ComponentActivity() {
                             restAddressInput.setText("")
                             Toast.makeText(this@MainActivity, R.string.rest_place_added, Toast.LENGTH_SHORT).show()
                             loadMapMarkers()
+                            // Показываем новую метку: подводим камеру к ней
+                            moveCameraToPoint(point)
                         }
                     }
                 }
@@ -1025,12 +1030,13 @@ class MainActivity : ComponentActivity() {
             val restPlaces = database.restPlaceDao().getAll()
 
             withContext(Dispatchers.Main) {
-                restCollection?.clear()
+                restCollection.clear()
+                Log.d("MapKitDebug", "📍 Маркеры: дом=${profile != null}, корпусов=${buildings.size}, мест отдыха=${restPlaces.size}")
 
                 // Домик — адрес места жительства
                 profile?.let {
                     if (it.homeLatitude != null && it.homeLongitude != null) {
-                        restCollection?.addPlacemark()?.apply {
+                        restCollection.addPlacemark().apply {
                             geometry = Point(it.homeLatitude, it.homeLongitude)
                             setIcon(
                                 markerIcon(R.drawable.ic_home),
@@ -1045,7 +1051,7 @@ class MainActivity : ComponentActivity() {
 
                 // Очки в очках — корпуса вуза
                 buildings.forEach { building ->
-                    restCollection?.addPlacemark()?.apply {
+                    restCollection.addPlacemark().apply {
                         geometry = Point(building.latitude, building.longitude)
                         setIcon(
                             markerIcon(R.drawable.ic_glasses),
@@ -1056,7 +1062,7 @@ class MainActivity : ComponentActivity() {
 
                 // Пальма — места отдыха
                 restPlaces.forEach { place ->
-                    restCollection?.addPlacemark()?.apply {
+                    restCollection.addPlacemark().apply {
                         geometry = Point(place.latitude, place.longitude)
                         setIcon(
                             markerIcon(R.drawable.ic_palm),
@@ -1084,8 +1090,18 @@ class MainActivity : ComponentActivity() {
                             database.userProfileDao().insertOrUpdateProfile(
                                 profile.copy(homeLatitude = point.latitude, homeLongitude = point.longitude)
                             )
-                            withContext(Dispatchers.Main) { loadMapMarkers() }
+                            withContext(Dispatchers.Main) {
+                                loadMapMarkers()
+                                // Показываем метку дома: подводим камеру к ней
+                                moveCameraToPoint(point)
+                            }
                         }
+                    } else {
+                        Toast.makeText(
+                            this@MainActivity,
+                            getString(R.string.route_not_found, profile.homeAddress),
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
 
