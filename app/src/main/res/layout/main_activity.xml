@@ -50,7 +50,8 @@
                         android:imeOptions="actionSearch"
                         android:inputType="text"
                         android:maxLines="1"
-                        android:padding="8dp" />
+                        android:padding="8dp"
+                        android:textSize="12sp" />
 
                     <ImageButton
                         android:id="@+id/search_button"
@@ -77,7 +78,8 @@
                         android:hint="@string/rest_place_name_hint"
                         android:inputType="text"
                         android:maxLines="1"
-                        android:padding="8dp" />
+                        android:padding="8dp"
+                        android:textSize="12sp" />
 
                     <EditText
                         android:id="@+id/rest_address"
@@ -88,13 +90,15 @@
                         android:imeOptions="actionDone"
                         android:inputType="text"
                         android:maxLines="1"
-                        android:padding="8dp" />
+                        android:padding="8dp"
+                        android:textSize="12sp" />
 
                     <Button
                         android:id="@+id/rest_add"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="@string/rest_place_add" />
+                        android:text="@string/rest_place_add"
+                        android:textSize="12sp" />
 
                 </LinearLayout>
 
@@ -114,7 +118,8 @@
                         android:imeOptions="actionNext"
                         android:inputType="text"
                         android:maxLines="1"
-                        android:padding="8dp" />
+                        android:padding="8dp"
+                        android:textSize="12sp" />
 
                     <EditText
                         android:id="@+id/route_to"
@@ -125,7 +130,8 @@
                         android:imeOptions="actionDone"
                         android:inputType="text"
                         android:maxLines="1"
-                        android:padding="8dp" />
+                        android:padding="8dp"
+                        android:textSize="12sp" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -137,14 +143,16 @@
                             style="?android:attr/borderlessButtonStyle"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="@string/route_clear" />
+                            android:text="@string/route_clear"
+                            android:textSize="12sp" />
 
                         <Button
                             android:id="@+id/route_build"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="@string/route_build" />
+                            android:text="@string/route_build"
+                            android:textSize="12sp" />
 
                     </LinearLayout>
 
@@ -171,7 +179,8 @@
                             android:hint="@string/profile_full_name_hint"
                             android:inputType="textPersonName"
                             android:maxLines="1"
-                            android:padding="8dp" />
+                            android:padding="8dp"
+                            android:textSize="12sp" />
 
                         <EditText
                             android:id="@+id/profile_university"
@@ -182,7 +191,8 @@
                             android:hint="@string/profile_university_hint"
                             android:inputType="text"
                             android:maxLines="1"
-                            android:padding="8dp" />
+                            android:padding="8dp"
+                            android:textSize="12sp" />
 
                         <EditText
                             android:id="@+id/profile_home_address"
@@ -194,13 +204,15 @@
                             android:imeOptions="actionDone"
                             android:inputType="textPostalAddress"
                             android:maxLines="1"
-                            android:padding="8dp" />
+                            android:padding="8dp"
+                            android:textSize="12sp" />
 
                         <Button
                             android:id="@+id/profile_save"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="@string/profile_save" />
+                            android:text="@string/profile_save"
+                            android:textSize="12sp" />
 
                         <TextView
                             android:layout_width="wrap_content"
@@ -208,7 +220,7 @@
                             android:layout_marginTop="16dp"
                             android:layout_marginBottom="4dp"
                             android:text="@string/profile_buildings_title"
-                            android:textSize="16sp"
+                            android:textSize="13sp"
                             android:textStyle="bold" />
 
                         <LinearLayout
@@ -226,7 +238,8 @@
                             android:hint="@string/profile_building_name_hint"
                             android:inputType="text"
                             android:maxLines="1"
-                            android:padding="8dp" />
+                            android:padding="8dp"
+                            android:textSize="12sp" />
 
                         <EditText
                             android:id="@+id/building_address"
@@ -238,13 +251,15 @@
                             android:imeOptions="actionDone"
                             android:inputType="text"
                             android:maxLines="1"
-                            android:padding="8dp" />
+                            android:padding="8dp"
+                            android:textSize="12sp" />
 
                         <Button
                             android:id="@+id/building_add"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="@string/profile_add_building" />
+                            android:text="@string/profile_add_building"
+                            android:textSize="12sp" />
 
                     </LinearLayout>
                 </ScrollView>

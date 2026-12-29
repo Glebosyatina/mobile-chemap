@@ -617,41 +617,20 @@ class MainActivity : ComponentActivity() {
         val pending = tasks.toMutableList()
         val task = pending.removeAt(0)
 
-        // Геокодируем адрес через searchManager.submit с опцией GEOMETRY_ONLY
-        val geometry = VisibleRegionUtils.toPolygon(mapView.map.visibleRegion)
-        val session = searchManager.submit(
-            task.query,
-            geometry,
-            SearchOptions().apply { resultPageSize = 1 },
-            object : Session.SearchListener {
-                override fun onSearchResponse(response: Response) {
-                    val point = response.collection.children.firstOrNull()
-                        ?.obj?.geometry?.firstOrNull()?.point
-                    if (point == null) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            getString(R.string.route_not_found, task.query),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        isRouteActive = false
-                        return
-                    }
-                    task.onResolved(point)
-                    resolvePointsAndBuildRoute(pending)
-                }
-
-                override fun onSearchError(error: Error) {
-                    Log.e("MapKitDebug", "❌ Ошибка геокодинга «${task.query}»: $error")
-                    isRouteActive = false
-                    Toast.makeText(
-                        this@MainActivity,
-                        getString(R.string.route_error, error.toString()),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
+        // Точный геокодинг адреса (по всему миру, выбор самого точного объекта)
+        geocodeAddressPrecise(task.query) { point ->
+            if (point == null) {
+                Toast.makeText(
+                    this,
+                    getString(R.string.route_not_found, task.query),
+                    Toast.LENGTH_SHORT
+                ).show()
+                isRouteActive = false
+                return@geocodeAddressPrecise
             }
-        )
-        geocodeSessions.add(session)
+            task.onResolved(point)
+            resolvePointsAndBuildRoute(pending)
+        }
     }
 
     private fun requestRoutes() {
@@ -768,6 +747,63 @@ class MainActivity : ComponentActivity() {
 
     // ─── Обратный геокодинг ──────────────────────────────────────────────
 
+    // Точный геокодинг адреса: ищет по всему миру (не по видимой области,
+    // иначе адрес «притягивается» к центру экрана) и выбирает самый точный
+    // объект — дом/здание, а не топоним уровня района или города
+    private fun geocodeAddressPrecise(
+        address: String,
+        onResult: (Point?) -> Unit
+    ) {
+        // Пустая геометрия = поиск по всему миру, без ограничения областью экрана
+        searchManager.submit(
+            address,
+            Geometry.fromBoundingBox(
+                BoundingBox(Point(-90.0, -180.0), Point(90.0, 180.0))
+            ),
+            SearchOptions().apply {
+                resultPageSize = 10
+                searchTypes = SearchType.GEO.value
+            },
+            object : Session.SearchListener {
+                override fun onSearchResponse(response: Response) {
+                    val point = selectMostPrecisePoint(response)
+                    if (point == null) {
+                        onResult(null)
+                    } else {
+                        Log.d("MapKitDebug", "📍 Геокодинг «$address» → ${point.latitude}, ${point.longitude}")
+                        onResult(point)
+                    }
+                }
+
+                override fun onSearchError(error: Error) {
+                    Log.e("MapKitDebug", "❌ Ошибка геокодинга «$address»: $error")
+                    onResult(null)
+                }
+            }
+        )
+    }
+
+    // Выбор наиболее точной точки из результатов: приоритет объектам с
+    // конкретной геометрией (дом, здание), а не крупным топонимам (район, город)
+    private fun selectMostPrecisePoint(response: Response): Point? {
+        val objects = response.collection.children.mapNotNull { it.obj }
+        if (objects.isEmpty()) return null
+
+        // Считаем «точность» по размеру bounding box объекта: чем меньше,
+        // тем конкретнее объект (дом точнее района)
+        fun precisionScore(obj: GeoObject): Double {
+            val bbox = obj.boundingBox ?: return Double.MAX_VALUE
+            val latSpan = bbox.northEast.latitude - bbox.southWest.latitude
+            val lonSpan = bbox.northEast.longitude - bbox.southWest.longitude
+            return latSpan + lonSpan
+        }
+
+        return objects
+            .filter { it.geometry.firstOrNull()?.point != null }
+            .minByOrNull { precisionScore(it) }
+            ?.geometry?.firstOrNull()?.point
+    }
+
     // Получает адрес по координатам (обратный поиск MapKit) и отдаёт его в колбэк.
     // Если адрес не найден, возвращает координаты как запасной вариант
     private fun reverseGeocode(point: Point, onResult: (String) -> Unit) {
@@ -866,17 +902,19 @@ class MainActivity : ComponentActivity() {
                         orientation = LinearLayout.HORIZONTAL
                     }
                     row.addView(
-                        TextView(this@MainActivity).apply {
-                            text = "🤓 ${building.name} — ${building.address}"
-                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                        }
+                    TextView(this@MainActivity).apply {
+                        text = "🤓 ${building.name} — ${building.address}"
+                        textSize = 12f
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                )
+                val removeButton = Button(this@MainActivity).apply {
+                    text = "✕"
+                    textSize = 12f
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
                     )
-                    val removeButton = Button(this@MainActivity).apply {
-                        text = "✕"
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        )
                         setOnClickListener {
                             scope.launch {
                                 database.universityBuildingDao().deleteById(building.id)
@@ -901,54 +939,35 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val geometry = VisibleRegionUtils.toPolygon(mapView.map.visibleRegion)
-        searchManager.submit(
-            address,
-            geometry,
-            SearchOptions().apply { resultPageSize = 1 },
-            object : Session.SearchListener {
-                override fun onSearchResponse(response: Response) {
-                    val point = response.collection.children.firstOrNull()
-                        ?.obj?.geometry?.firstOrNull()?.point
-                    if (point == null) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            getString(R.string.route_not_found, address),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        return
-                    }
-                    scope.launch {
-                        database.universityBuildingDao().insert(
-                            UniversityBuilding(
-                                name = name,
-                                address = address,
-                                latitude = point.latitude,
-                                longitude = point.longitude
-                            )
-                        )
-                        withContext(Dispatchers.Main) {
-                            buildingNameInput.setText("")
-                            buildingAddressInput.setText("")
-                            Toast.makeText(this@MainActivity, R.string.profile_building_added, Toast.LENGTH_SHORT).show()
-                            loadBuildings()
-                            loadMapMarkers()
-                            // Показываем новую метку: подводим камеру к ней
-                            moveCameraToPoint(point)
-                        }
-                    }
-                }
-
-                override fun onSearchError(error: Error) {
-                    Log.e("MapKitDebug", "❌ Ошибка геокодинга корпуса: $error")
-                    Toast.makeText(
-                        this@MainActivity,
-                        getString(R.string.route_error, error.toString()),
-                        Toast.LENGTH_SHORT
-                    ).show()
+        geocodeAddressPrecise(address) { point ->
+            if (point == null) {
+                Toast.makeText(
+                    this,
+                    getString(R.string.route_not_found, address),
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@geocodeAddressPrecise
+            }
+            scope.launch {
+                database.universityBuildingDao().insert(
+                    UniversityBuilding(
+                        name = name,
+                        address = address,
+                        latitude = point.latitude,
+                        longitude = point.longitude
+                    )
+                )
+                withContext(Dispatchers.Main) {
+                    buildingNameInput.setText("")
+                    buildingAddressInput.setText("")
+                    Toast.makeText(this@MainActivity, R.string.profile_building_added, Toast.LENGTH_SHORT).show()
+                    loadBuildings()
+                    loadMapMarkers()
+                    // Показываем новую метку: подводим камеру к ней
+                    moveCameraToPoint(point)
                 }
             }
-        )
+        }
     }
 
     // ─── Места отдыха ────────────────────────────────────────────────────
@@ -977,48 +996,29 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val geometry = VisibleRegionUtils.toPolygon(mapView.map.visibleRegion)
-        searchManager.submit(
-            address,
-            geometry,
-            SearchOptions().apply { resultPageSize = 1 },
-            object : Session.SearchListener {
-                override fun onSearchResponse(response: Response) {
-                    val point = response.collection.children.firstOrNull()
-                        ?.obj?.geometry?.firstOrNull()?.point
-                    if (point == null) {
-                        Toast.makeText(
-                            this@MainActivity,
-                            getString(R.string.route_not_found, address),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        return
-                    }
-                    scope.launch {
-                        database.restPlaceDao().insert(
-                            RestPlace(name = name, address = address, latitude = point.latitude, longitude = point.longitude)
-                        )
-                        withContext(Dispatchers.Main) {
-                            restNameInput.setText("")
-                            restAddressInput.setText("")
-                            Toast.makeText(this@MainActivity, R.string.rest_place_added, Toast.LENGTH_SHORT).show()
-                            loadMapMarkers()
-                            // Показываем новую метку: подводим камеру к ней
-                            moveCameraToPoint(point)
-                        }
-                    }
-                }
-
-                override fun onSearchError(error: Error) {
-                    Log.e("MapKitDebug", "❌ Ошибка геокодинга места отдыха: $error")
-                    Toast.makeText(
-                        this@MainActivity,
-                        getString(R.string.route_error, error.toString()),
-                        Toast.LENGTH_SHORT
-                    ).show()
+        geocodeAddressPrecise(address) { point ->
+            if (point == null) {
+                Toast.makeText(
+                    this,
+                    getString(R.string.route_not_found, address),
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@geocodeAddressPrecise
+            }
+            scope.launch {
+                database.restPlaceDao().insert(
+                    RestPlace(name = name, address = address, latitude = point.latitude, longitude = point.longitude)
+                )
+                withContext(Dispatchers.Main) {
+                    restNameInput.setText("")
+                    restAddressInput.setText("")
+                    Toast.makeText(this@MainActivity, R.string.rest_place_added, Toast.LENGTH_SHORT).show()
+                    loadMapMarkers()
+                    // Показываем новую метку: подводим камеру к ней
+                    moveCameraToPoint(point)
                 }
             }
-        )
+        }
     }
 
     // ─── Маркеры на карте ────────────────────────────────────────────────
@@ -1076,40 +1076,26 @@ class MainActivity : ComponentActivity() {
 
     // Геокодируем адрес дома и сохраняем координаты в профиль
     private fun geocodeHomeAddress(profile: UserProfile) {
-        val geometry = VisibleRegionUtils.toPolygon(mapView.map.visibleRegion)
-        searchManager.submit(
-            profile.homeAddress,
-            geometry,
-            SearchOptions().apply { resultPageSize = 1 },
-            object : Session.SearchListener {
-                override fun onSearchResponse(response: Response) {
-                    val point = response.collection.children.firstOrNull()
-                        ?.obj?.geometry?.firstOrNull()?.point
-                    if (point != null) {
-                        scope.launch {
-                            database.userProfileDao().insertOrUpdateProfile(
-                                profile.copy(homeLatitude = point.latitude, homeLongitude = point.longitude)
-                            )
-                            withContext(Dispatchers.Main) {
-                                loadMapMarkers()
-                                // Показываем метку дома: подводим камеру к ней
-                                moveCameraToPoint(point)
-                            }
-                        }
-                    } else {
-                        Toast.makeText(
-                            this@MainActivity,
-                            getString(R.string.route_not_found, profile.homeAddress),
-                            Toast.LENGTH_SHORT
-                        ).show()
+        geocodeAddressPrecise(profile.homeAddress) { point ->
+            if (point != null) {
+                scope.launch {
+                    database.userProfileDao().insertOrUpdateProfile(
+                        profile.copy(homeLatitude = point.latitude, homeLongitude = point.longitude)
+                    )
+                    withContext(Dispatchers.Main) {
+                        loadMapMarkers()
+                        // Показываем метку дома: подводим камеру к ней
+                        moveCameraToPoint(point)
                     }
                 }
-
-                override fun onSearchError(error: Error) {
-                    Log.e("MapKitDebug", "❌ Ошибка геокодинга адреса дома: $error")
-                }
+            } else {
+                Toast.makeText(
+                    this,
+                    getString(R.string.route_not_found, profile.homeAddress),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
-        )
+        }
     }
 
     // Геокодирование одного адреса: запрос + колбэк с координатой
