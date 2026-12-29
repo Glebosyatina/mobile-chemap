@@ -9,6 +9,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.example.chemap.data.*
+import com.yandex.mapkit.geometry.BoundingBox
+import com.yandex.mapkit.geometry.Geometry
 import com.yandex.mapkit.geometry.Point
 import com.yandex.mapkit.search.Response
 import com.yandex.mapkit.search.SearchFactory
@@ -140,10 +142,13 @@ class ProfileActivity : ComponentActivity() {
             return
         }
 
-        // Геокодируем адрес корпуса через MapKit Search
+        // Геокодируем адрес корпуса через MapKit Search (bbox района Череповца)
+        val searchGeometry = Geometry.fromBoundingBox(
+            BoundingBox(Point(58.9, 37.5), Point(59.4, 38.3))
+        )
         searchManager.submit(
             address,
-            null,
+            searchGeometry,
             SearchOptions().apply { resultPageSize = 1 },
             object : Session.SearchListener {
                 override fun onSearchResponse(response: Response) {
