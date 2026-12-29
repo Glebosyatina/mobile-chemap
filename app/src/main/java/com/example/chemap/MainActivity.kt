@@ -1,6 +1,7 @@
 package com.example.chemap
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
@@ -60,6 +61,8 @@ import com.yandex.mapkit.search.Session
 import com.yandex.mapkit.user_location.UserLocationLayer
 import com.yandex.runtime.Error
 import com.yandex.runtime.image.ImageProvider
+import com.example.chemap.data.*
+import kotlinx.coroutines.*
 import java.lang.ref.WeakReference
 
 class MainActivity : ComponentActivity() {
@@ -114,6 +117,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var routeFromInput: EditText
     private lateinit var routeToInput: EditText
     private lateinit var drivingRouter: DrivingRouter
+
+    // ─── Места отдыха (вкладка «Места отдыха») ─────────────────────────────
+    private lateinit var restNameInput: EditText
+    private lateinit var restAddressInput: EditText
+    private lateinit var database: AppDatabase
+    private var restCollection: MapObjectCollection? = null
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     // Сессии держим сильными ссылками до получения результата
     private var drivingSession: DrivingSession? = null
@@ -245,6 +255,13 @@ class MainActivity : ComponentActivity() {
             mapView.map.addInputListener(routeInputListenerRef)
             setupTabs()
 
+            // Инициализация базы данных и маркеров
+            database = AppDatabase.getInstance(this)
+            restCollection = mapView.map.mapObjects.addCollection()
+            loadMapMarkers()
+            setupProfileButton()
+            setupRestPlaceInput()
+
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) {
                 requestPermissionLauncher.launch(
@@ -277,6 +294,19 @@ class MainActivity : ComponentActivity() {
         MapKitFactory.getInstance().onStop()
         idleHandler.removeCallbacks(returnToUserRunnable)
         super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // После возвращения из профиля обновляем маркеры (мог измениться адрес дома)
+        if (::database.isInitialized) {
+            loadMapMarkers()
+        }
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     private fun enableUserLocationLayer() {
@@ -462,6 +492,10 @@ class MainActivity : ComponentActivity() {
         tabHost.addTab(tabHost.newTabSpec("route").apply {
             setIndicator(getString(R.string.tab_route))
             setContent(R.id.tab_route)
+        })
+        tabHost.addTab(tabHost.newTabSpec("rest").apply {
+            setIndicator(getString(R.string.tab_rest))
+            setContent(R.id.tab_rest)
         })
 
         tabHost.setOnTabChangedListener { tag ->
@@ -677,6 +711,162 @@ class MainActivity : ComponentActivity() {
 
     private fun formatPoint(point: Point): String =
         "%.6f, %.6f".format(point.latitude, point.longitude)
+
+    // ─── Профиль ─────────────────────────────────────────────────────────
+
+    private fun setupProfileButton() {
+        findViewById<ImageButton>(R.id.profile_button).setOnClickListener {
+            startActivity(Intent(this, ProfileActivity::class.java))
+        }
+    }
+
+    // ─── Места отдыха ────────────────────────────────────────────────────
+
+    private fun setupRestPlaceInput() {
+        restNameInput = findViewById(R.id.rest_name)
+        restAddressInput = findViewById(R.id.rest_address)
+
+        findViewById<Button>(R.id.rest_add).setOnClickListener {
+            val name = restNameInput.text.toString().trim()
+            val address = restAddressInput.text.toString().trim()
+
+            if (name.isEmpty()) {
+                Toast.makeText(this, R.string.rest_place_name_required, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            hideKeyboard()
+            geocodeAddressAndAddRestPlace(name, address)
+        }
+    }
+
+    private fun geocodeAddressAndAddRestPlace(name: String, address: String) {
+        if (address.isEmpty()) {
+            Toast.makeText(this, R.string.rest_place_address_hint, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val geometry = VisibleRegionUtils.toPolygon(mapView.map.visibleRegion)
+        searchManager.submit(
+            address,
+            geometry,
+            SearchOptions().apply { resultPageSize = 1 },
+            object : Session.SearchListener {
+                override fun onSearchResponse(response: Response) {
+                    val point = response.collection.children.firstOrNull()
+                        ?.obj?.geometry?.firstOrNull()?.point
+                    if (point == null) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            getString(R.string.route_not_found, address),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return
+                    }
+                    scope.launch {
+                        database.restPlaceDao().insert(
+                            RestPlace(name = name, address = address, latitude = point.latitude, longitude = point.longitude)
+                        )
+                        withContext(Dispatchers.Main) {
+                            restNameInput.setText("")
+                            restAddressInput.setText("")
+                            Toast.makeText(this@MainActivity, R.string.rest_place_added, Toast.LENGTH_SHORT).show()
+                            loadMapMarkers()
+                        }
+                    }
+                }
+
+                override fun onSearchError(error: Error) {
+                    Log.e("MapKitDebug", "❌ Ошибка геокодинга места отдыха: $error")
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.route_error, error.toString()),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
+    }
+
+    // ─── Маркеры на карте ────────────────────────────────────────────────
+
+    private fun loadMapMarkers() {
+        scope.launch {
+            val profile = database.userProfileDao().getProfile()
+            val buildings = database.universityBuildingDao().getAll()
+            val restPlaces = database.restPlaceDao().getAll()
+
+            withContext(Dispatchers.Main) {
+                restCollection?.clear()
+
+                // Домик — адрес места жительства
+                profile?.let {
+                    if (it.homeLatitude != null && it.homeLongitude != null) {
+                        restCollection?.addPlacemark()?.apply {
+                            geometry = Point(it.homeLatitude, it.homeLongitude)
+                            setIcon(
+                                ImageProvider.fromResource(this@MainActivity, R.drawable.ic_home),
+                                IconStyle().apply { scale = 1.2f }
+                            )
+                        }
+                    } else if (it.homeAddress.isNotBlank()) {
+                        // Адрес указан, но координат ещё нет — геокодируем и сохраняем
+                        geocodeHomeAddress(it)
+                    }
+                }
+
+                // Очки в очках — корпуса вуза
+                buildings.forEach { building ->
+                    restCollection?.addPlacemark()?.apply {
+                        geometry = Point(building.latitude, building.longitude)
+                        setIcon(
+                            ImageProvider.fromResource(this@MainActivity, R.drawable.ic_glasses),
+                            IconStyle().apply { scale = 1.2f }
+                        )
+                    }
+                }
+
+                // Пальма — места отдыха
+                restPlaces.forEach { place ->
+                    restCollection?.addPlacemark()?.apply {
+                        geometry = Point(place.latitude, place.longitude)
+                        setIcon(
+                            ImageProvider.fromResource(this@MainActivity, R.drawable.ic_palm),
+                            IconStyle().apply { scale = 1.2f }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Геокодируем адрес дома и сохраняем координаты в профиль
+    private fun geocodeHomeAddress(profile: UserProfile) {
+        val geometry = VisibleRegionUtils.toPolygon(mapView.map.visibleRegion)
+        searchManager.submit(
+            profile.homeAddress,
+            geometry,
+            SearchOptions().apply { resultPageSize = 1 },
+            object : Session.SearchListener {
+                override fun onSearchResponse(response: Response) {
+                    val point = response.collection.children.firstOrNull()
+                        ?.obj?.geometry?.firstOrNull()?.point
+                    if (point != null) {
+                        scope.launch {
+                            database.userProfileDao().insertOrUpdateProfile(
+                                profile.copy(homeLatitude = point.latitude, homeLongitude = point.longitude)
+                            )
+                            withContext(Dispatchers.Main) { loadMapMarkers() }
+                        }
+                    }
+                }
+
+                override fun onSearchError(error: Error) {
+                    Log.e("MapKitDebug", "❌ Ошибка геокодинга адреса дома: $error")
+                }
+            }
+        )
+    }
 
     // Геокодирование одного адреса: запрос + колбэк с координатой
     private data class GeocodeTask(
