@@ -1,7 +1,6 @@
 package com.example.chemap
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
@@ -12,7 +11,9 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.TabHost
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -124,6 +125,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var database: AppDatabase
     private var restCollection: MapObjectCollection? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+
+    // ─── Профиль (вкладка «Профиль») ────────────────────────────────────────
+    private lateinit var profileFullNameInput: EditText
+    private lateinit var profileUniversityInput: EditText
+    private lateinit var profileHomeAddressInput: EditText
+    private lateinit var buildingsContainer: LinearLayout
+    private lateinit var buildingNameInput: EditText
+    private lateinit var buildingAddressInput: EditText
 
     // Сессии держим сильными ссылками до получения результата
     private var drivingSession: DrivingSession? = null
@@ -259,7 +268,7 @@ class MainActivity : ComponentActivity() {
             database = AppDatabase.getInstance(this)
             restCollection = mapView.map.mapObjects.addCollection()
             loadMapMarkers()
-            setupProfileButton()
+            setupProfileTab()
             setupRestPlaceInput()
 
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
@@ -497,6 +506,10 @@ class MainActivity : ComponentActivity() {
             setIndicator(getString(R.string.tab_rest))
             setContent(R.id.tab_rest)
         })
+        tabHost.addTab(tabHost.newTabSpec("profile").apply {
+            setIndicator(getString(R.string.tab_profile))
+            setContent(R.id.tab_profile)
+        })
 
         tabHost.setOnTabChangedListener { tag ->
             isRouteTab = tag == "route"
@@ -714,10 +727,157 @@ class MainActivity : ComponentActivity() {
 
     // ─── Профиль ─────────────────────────────────────────────────────────
 
-    private fun setupProfileButton() {
-        findViewById<ImageButton>(R.id.profile_button).setOnClickListener {
-            startActivity(Intent(this, ProfileActivity::class.java))
+    private fun setupProfileTab() {
+        profileFullNameInput = findViewById(R.id.profile_full_name)
+        profileUniversityInput = findViewById(R.id.profile_university)
+        profileHomeAddressInput = findViewById(R.id.profile_home_address)
+        buildingsContainer = findViewById(R.id.profile_buildings_list)
+        buildingNameInput = findViewById(R.id.building_name)
+        buildingAddressInput = findViewById(R.id.building_address)
+
+        findViewById<Button>(R.id.profile_save).setOnClickListener { saveProfile() }
+        findViewById<Button>(R.id.building_add).setOnClickListener { addBuilding() }
+
+        loadProfile()
+        loadBuildings()
+    }
+
+    private fun loadProfile() {
+        scope.launch {
+            val profile = database.userProfileDao().getProfile()
+            withContext(Dispatchers.Main) {
+                profile?.let {
+                    profileFullNameInput.setText(it.fullName)
+                    profileUniversityInput.setText(it.university)
+                    profileHomeAddressInput.setText(it.homeAddress)
+                }
+            }
         }
+    }
+
+    private fun saveProfile() {
+        val fullName = profileFullNameInput.text.toString().trim()
+        val university = profileUniversityInput.text.toString().trim()
+        val homeAddress = profileHomeAddressInput.text.toString().trim()
+
+        if (fullName.isEmpty() || university.isEmpty()) {
+            Toast.makeText(this, R.string.profile_required_fields, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        scope.launch {
+            val existing = database.userProfileDao().getProfile()
+            val profile = UserProfile(
+                id = 1,
+                fullName = fullName,
+                university = university,
+                homeAddress = homeAddress,
+                homeLatitude = if (existing?.homeAddress == homeAddress) existing.homeLatitude else null,
+                homeLongitude = if (existing?.homeAddress == homeAddress) existing.homeLongitude else null
+            )
+            database.userProfileDao().insertOrUpdateProfile(profile)
+            Toast.makeText(this@MainActivity, R.string.profile_saved, Toast.LENGTH_SHORT).show()
+            loadMapMarkers()
+        }
+    }
+
+    // ─── Корпуса вуза ──────────────────────────────────────────────────────
+
+    private fun loadBuildings() {
+        scope.launch {
+            val buildings = database.universityBuildingDao().getAll()
+            withContext(Dispatchers.Main) {
+                buildingsContainer.removeAllViews()
+                buildings.forEach { building ->
+                    val row = LinearLayout(this@MainActivity).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                        orientation = LinearLayout.HORIZONTAL
+                    }
+                    row.addView(
+                        TextView(this@MainActivity).apply {
+                            text = "🤓 ${building.name} — ${building.address}"
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        }
+                    )
+                    val removeButton = Button(this@MainActivity).apply {
+                        text = "✕"
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                        setOnClickListener {
+                            scope.launch {
+                                database.universityBuildingDao().deleteById(building.id)
+                                loadBuildings()
+                                loadMapMarkers()
+                            }
+                        }
+                    }
+                    row.addView(removeButton)
+                    buildingsContainer.addView(row)
+                }
+            }
+        }
+    }
+
+    private fun addBuilding() {
+        val name = buildingNameInput.text.toString().trim()
+        val address = buildingAddressInput.text.toString().trim()
+
+        if (name.isEmpty() || address.isEmpty()) {
+            Toast.makeText(this, R.string.profile_required_fields, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val geometry = VisibleRegionUtils.toPolygon(mapView.map.visibleRegion)
+        searchManager.submit(
+            address,
+            geometry,
+            SearchOptions().apply { resultPageSize = 1 },
+            object : Session.SearchListener {
+                override fun onSearchResponse(response: Response) {
+                    val point = response.collection.children.firstOrNull()
+                        ?.obj?.geometry?.firstOrNull()?.point
+                    if (point == null) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            getString(R.string.route_not_found, address),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return
+                    }
+                    scope.launch {
+                        database.universityBuildingDao().insert(
+                            UniversityBuilding(
+                                name = name,
+                                address = address,
+                                latitude = point.latitude,
+                                longitude = point.longitude
+                            )
+                        )
+                        withContext(Dispatchers.Main) {
+                            buildingNameInput.setText("")
+                            buildingAddressInput.setText("")
+                            Toast.makeText(this@MainActivity, R.string.profile_building_added, Toast.LENGTH_SHORT).show()
+                            loadBuildings()
+                            loadMapMarkers()
+                        }
+                    }
+                }
+
+                override fun onSearchError(error: Error) {
+                    Log.e("MapKitDebug", "❌ Ошибка геокодинга корпуса: $error")
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.route_error, error.toString()),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
     }
 
     // ─── Места отдыха ────────────────────────────────────────────────────

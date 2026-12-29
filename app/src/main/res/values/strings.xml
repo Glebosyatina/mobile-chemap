@@ -5,6 +5,7 @@
     <string name="tab_search">Поиск</string>
     <string name="tab_route">Маршрут</string>
     <string name="tab_rest">Места отдыха</string>
+    <string name="tab_profile">Профиль</string>
 
     <!-- Профиль -->
     <string name="profile_title">Профиль</string>

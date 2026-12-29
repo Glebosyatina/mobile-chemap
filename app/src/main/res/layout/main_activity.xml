@@ -8,16 +8,6 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <ImageButton
-        android:id="@+id/profile_button"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:layout_gravity="bottom|end"
-        android:layout_margin="16dp"
-        android:background="?android:attr/selectableItemBackgroundBorderless"
-        android:contentDescription="@string/profile_open"
-        android:src="@android:drawable/ic_menu_myplaces" />
-
     <TabHost
         android:id="@+id/tab_host"
         android:layout_width="match_parent"
@@ -159,6 +149,105 @@
                     </LinearLayout>
 
                 </LinearLayout>
+
+                <!-- Вкладка «Профиль» -->
+                <ScrollView
+                    android:id="@+id/tab_profile"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fillViewport="true">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <EditText
+                            android:id="@+id/profile_full_name"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:background="@android:drawable/editbox_background"
+                            android:hint="@string/profile_full_name_hint"
+                            android:inputType="textPersonName"
+                            android:maxLines="1"
+                            android:padding="8dp" />
+
+                        <EditText
+                            android:id="@+id/profile_university"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:background="@android:drawable/editbox_background"
+                            android:hint="@string/profile_university_hint"
+                            android:inputType="text"
+                            android:maxLines="1"
+                            android:padding="8dp" />
+
+                        <EditText
+                            android:id="@+id/profile_home_address"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:background="@android:drawable/editbox_background"
+                            android:hint="@string/profile_home_address_hint"
+                            android:imeOptions="actionDone"
+                            android:inputType="textPostalAddress"
+                            android:maxLines="1"
+                            android:padding="8dp" />
+
+                        <Button
+                            android:id="@+id/profile_save"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/profile_save" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="16dp"
+                            android:layout_marginBottom="4dp"
+                            android:text="@string/profile_buildings_title"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/profile_buildings_list"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical" />
+
+                        <EditText
+                            android:id="@+id/building_name"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="4dp"
+                            android:background="@android:drawable/editbox_background"
+                            android:hint="@string/profile_building_name_hint"
+                            android:inputType="text"
+                            android:maxLines="1"
+                            android:padding="8dp" />
+
+                        <EditText
+                            android:id="@+id/building_address"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="4dp"
+                            android:background="@android:drawable/editbox_background"
+                            android:hint="@string/profile_building_address_hint"
+                            android:imeOptions="actionDone"
+                            android:inputType="text"
+                            android:maxLines="1"
+                            android:padding="8dp" />
+
+                        <Button
+                            android:id="@+id/building_add"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/profile_add_building" />
+
+                    </LinearLayout>
+                </ScrollView>
 
             </FrameLayout>
 
