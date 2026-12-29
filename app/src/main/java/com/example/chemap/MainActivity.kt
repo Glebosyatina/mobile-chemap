@@ -2,6 +2,8 @@ package com.example.chemap
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -58,6 +60,7 @@ import com.yandex.mapkit.search.SearchFactory
 import com.yandex.mapkit.search.SearchManager
 import com.yandex.mapkit.search.SearchManagerType
 import com.yandex.mapkit.search.SearchOptions
+import com.yandex.mapkit.search.SearchType
 import com.yandex.mapkit.search.Session
 import com.yandex.mapkit.user_location.UserLocationLayer
 import com.yandex.runtime.Error
@@ -144,9 +147,9 @@ class MainActivity : ComponentActivity() {
 
     // Отдельная коллекция для маршрута, чтобы не смешивать с результатами поиска
     private lateinit var routeCollection: MapObjectCollection
-
-    // Активная вкладка: "route" включает выбор точки долгим тапом по карте
-    private var isRouteTab = false
+    // Отдельная коллекция для результатов поиска: очистка корневой mapObjects
+    // снесла бы вложенные коллекции с маркерами и маршрутом
+    private lateinit var searchCollection: MapObjectCollection
 
     private val drivingRouteListener = object : DrivingSession.DrivingRouteListener {
         override fun onDrivingRoutes(routes: MutableList<DrivingRoute>) {
@@ -164,27 +167,43 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Долгий тап по карте выбирает точку «Откуда»/«Куда» для активной вкладки
+    // Долгий тап по карте выбирает адрес для любого поля адреса
     private val routeInputListener = object : InputListener {
         override fun onMapTap(map: Map, point: Point) = Unit
 
         override fun onMapLongTap(map: Map, point: Point) {
-            if (!isRouteTab) return
-            // Точку ставим в то поле, которое в фокусе; если фокуса нет — в пустое
-            val fillFrom = when {
-                routeFromInput.hasFocus() -> true
-                routeToInput.hasFocus() -> false
-                routeFromInput.text.isNullOrBlank() -> true
-                else -> false
+            // Цель — поле адреса, которое сейчас в фокусе; если фокуса нет,
+            // заполняем первое пустое поле маршрута
+            val applyAddress: (String) -> Unit = when {
+                routeFromInput.hasFocus() -> { addr ->
+                    routeFromInput.setText(addr)
+                    routeFromPoint = point
+                }
+                routeToInput.hasFocus() -> { addr ->
+                    routeToInput.setText(addr)
+                    routeToPoint = point
+                }
+                profileHomeAddressInput.hasFocus() -> { addr ->
+                    profileHomeAddressInput.setText(addr)
+                }
+                buildingAddressInput.hasFocus() -> { addr ->
+                    buildingAddressInput.setText(addr)
+                }
+                restAddressInput.hasFocus() -> { addr ->
+                    restAddressInput.setText(addr)
+                }
+                routeFromInput.text.isNullOrBlank() -> { addr ->
+                    routeFromInput.setText(addr)
+                    routeFromPoint = point
+                }
+                else -> { addr ->
+                    routeToInput.setText(addr)
+                    routeToPoint = point
+                }
             }
-            if (fillFrom) {
-                routeFromInput.setText(formatPoint(point))
-                routeFromPoint = point
-            } else {
-                routeToInput.setText(formatPoint(point))
-                routeToPoint = point
-            }
-            routeCollection.clear()
+
+            // Обратный геокодинг: получаем адрес по координатам и подставляем в поле
+            reverseGeocode(point, applyAddress)
         }
     }
     private val routeInputListenerRef = WeakReference(routeInputListener)
@@ -260,11 +279,15 @@ class MainActivity : ComponentActivity() {
             // Инициализация вкладок и автомобильной маршрутизации (full-версия MapKit)
             drivingRouter = DirectionsFactory.getInstance()
                 .createDrivingRouter(DrivingRouterType.COMBINED)
+            // Отдельная вложенная коллекция для маршрута. Вложенная коллекция — это
+            // тоже MapObject, поэтому её нельзя чистить через mapObjects.clear()
             routeCollection = mapView.map.mapObjects.addCollection()
+            searchCollection = mapView.map.mapObjects.addCollection()
             mapView.map.addInputListener(routeInputListenerRef)
             setupTabs()
 
-            // Инициализация базы данных и маркеров
+            // Инициализация базы данных и маркеров. Маркеры живут в отдельной
+            // коллекции, чтобы поиск и маршруты не стирали их вместе с корневой
             database = AppDatabase.getInstance(this)
             restCollection = mapView.map.mapObjects.addCollection()
             loadMapMarkers()
@@ -437,11 +460,11 @@ class MainActivity : ComponentActivity() {
         searchSession?.cancel()
         searchSession = null
         isSearchActive = false
-        mapView.map.mapObjects.clear()
+        searchCollection.clear()
     }
 
     private fun showSearchResults(response: Response) {
-        val mapObjects = mapView.map.mapObjects
+        val mapObjects = searchCollection
         mapObjects.clear()
 
         val points = mutableListOf<Point>()
@@ -511,8 +534,7 @@ class MainActivity : ComponentActivity() {
             setContent(R.id.tab_profile)
         })
 
-        tabHost.setOnTabChangedListener { tag ->
-            isRouteTab = tag == "route"
+        tabHost.setOnTabChangedListener {
             hideKeyboard()
         }
 
@@ -661,7 +683,7 @@ class MainActivity : ComponentActivity() {
             routeCollection.addPlacemark().apply {
                 geometry = point
                 setIcon(
-                    ImageProvider.fromResource(this@MainActivity, R.drawable.ic_route_start),
+                    markerIcon(R.drawable.ic_route_start),
                     IconStyle().apply { scale = 0.8f }
                 )
             }
@@ -670,7 +692,7 @@ class MainActivity : ComponentActivity() {
             routeCollection.addPlacemark().apply {
                 geometry = point
                 setIcon(
-                    ImageProvider.fromResource(this@MainActivity, R.drawable.ic_route_end),
+                    markerIcon(R.drawable.ic_route_end),
                     IconStyle().apply { scale = 0.8f }
                 )
             }
@@ -724,6 +746,52 @@ class MainActivity : ComponentActivity() {
 
     private fun formatPoint(point: Point): String =
         "%.6f, %.6f".format(point.latitude, point.longitude)
+
+    // ─── Иконки маркеров ─────────────────────────────────────────────────
+
+    // MapKit не рисует векторные drawable через ImageProvider.fromResource,
+    // поэтому отрисовываем их в bitmap и кешируем провайдер по resource id
+    private val markerIconCache = mutableMapOf<Int, ImageProvider>()
+
+    private fun markerIcon(resId: Int): ImageProvider =
+        markerIconCache.getOrPut(resId) {
+            val drawable = ContextCompat.getDrawable(this, resId)
+                ?: return@getOrPut ImageProvider.fromResource(this, resId)
+            val sizePx = (24 * resources.displayMetrics.density).toInt().coerceAtLeast(24)
+            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, sizePx, sizePx)
+            drawable.draw(canvas)
+            ImageProvider.fromBitmap(bitmap)
+        }
+
+    // ─── Обратный геокодинг ──────────────────────────────────────────────
+
+    // Получает адрес по координатам (обратный поиск MapKit) и отдаёт его в колбэк.
+    // Если адрес не найден, возвращает координаты как запасной вариант
+    private fun reverseGeocode(point: Point, onResult: (String) -> Unit) {
+        searchManager.submit(
+            point,
+            18,
+            SearchOptions().apply { searchTypes = SearchType.GEO.value },
+            object : Session.SearchListener {
+                override fun onSearchResponse(response: Response) {
+                    val geoObject = response.collection.children.firstOrNull()?.obj
+                    val address = geoObject?.descriptionText ?: geoObject?.name
+                    if (address.isNullOrBlank()) {
+                        onResult(formatPoint(point))
+                    } else {
+                        onResult(address)
+                    }
+                }
+
+                override fun onSearchError(error: Error) {
+                    Log.e("MapKitDebug", "❌ Ошибка обратного геокодинга: $error")
+                    onResult(formatPoint(point))
+                }
+            }
+        )
+    }
 
     // ─── Профиль ─────────────────────────────────────────────────────────
 
@@ -965,7 +1033,7 @@ class MainActivity : ComponentActivity() {
                         restCollection?.addPlacemark()?.apply {
                             geometry = Point(it.homeLatitude, it.homeLongitude)
                             setIcon(
-                                ImageProvider.fromResource(this@MainActivity, R.drawable.ic_home),
+                                markerIcon(R.drawable.ic_home),
                                 IconStyle().apply { scale = 1.2f }
                             )
                         }
@@ -980,7 +1048,7 @@ class MainActivity : ComponentActivity() {
                     restCollection?.addPlacemark()?.apply {
                         geometry = Point(building.latitude, building.longitude)
                         setIcon(
-                            ImageProvider.fromResource(this@MainActivity, R.drawable.ic_glasses),
+                            markerIcon(R.drawable.ic_glasses),
                             IconStyle().apply { scale = 1.2f }
                         )
                     }
@@ -991,7 +1059,7 @@ class MainActivity : ComponentActivity() {
                     restCollection?.addPlacemark()?.apply {
                         geometry = Point(place.latitude, place.longitude)
                         setIcon(
-                            ImageProvider.fromResource(this@MainActivity, R.drawable.ic_palm),
+                            markerIcon(R.drawable.ic_palm),
                             IconStyle().apply { scale = 1.2f }
                         )
                     }
