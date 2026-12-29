@@ -12,19 +12,19 @@
     <string name="profile_open">Открыть профиль</string>
     <string name="profile_full_name_hint">ФИО</string>
     <string name="profile_university_hint">Вуз</string>
-    <string name="profile_home_address_hint">Адрес места жительства</string>
+    <string name="profile_home_address_hint">Адрес места жительства (или долгое нажатие на карте)</string>
     <string name="profile_save">Сохранить</string>
     <string name="profile_saved">Профиль сохранён</string>
     <string name="profile_required_fields">Заполните ФИО и вуз</string>
     <string name="profile_buildings_title">Корпуса вуза</string>
     <string name="profile_building_name_hint">Название корпуса</string>
-    <string name="profile_building_address_hint">Адрес корпуса</string>
+    <string name="profile_building_address_hint">Адрес корпуса (или долгое нажатие на карте)</string>
     <string name="profile_add_building">Добавить корпус</string>
     <string name="profile_building_added">Корпус добавлен</string>
 
     <!-- Места отдыха -->
     <string name="rest_place_name_hint">Название места</string>
-    <string name="rest_place_address_hint">Адрес места</string>
+    <string name="rest_place_address_hint">Адрес места (или долгое нажатие на карте)</string>
     <string name="rest_place_add">Добавить место</string>
     <string name="rest_place_added">Место добавлено</string>
     <string name="rest_place_name_required">Введите название места</string>
@@ -33,6 +33,7 @@
     <string name="search_hint">Поиск мест на карте</string>
     <string name="search_error">Ошибка поиска: %1$s</string>
     <string name="search_no_results">Ничего не найдено</string>
+    <string name="long_tap_hint">Долгое нажатие на карте подставляет адрес в выбранное поле</string>
 
     <!-- Маршрут -->
     <string name="route_from_hint">Откуда (адрес или долгий тап по карте)</string>
