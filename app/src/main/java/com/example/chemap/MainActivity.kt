@@ -535,6 +535,20 @@ class MainActivity : ComponentActivity() {
             setContent(R.id.tab_profile)
         })
 
+        // Четыре вкладки не помещаются по ширине, и системный стиль переносит
+        // текст («Маршрут», «Профиль»). Уменьшаем шрифт индикаторов и запрещаем
+        // перенос строк, чтобы всё умещалось в одну строку
+        val tabWidget = tabHost.tabWidget
+        for (i in 0 until tabWidget.childCount) {
+            val tab = tabWidget.getChildAt(i)
+            if (tab is TextView) {
+                tab.textSize = 11f
+                tab.setSingleLine(true)
+                tab.ellipsize = android.text.TextUtils.TruncateAt.END
+                tab.gravity = android.view.Gravity.CENTER
+            }
+        }
+
         tabHost.setOnTabChangedListener {
             hideKeyboard()
         }
